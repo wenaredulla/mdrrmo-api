@@ -2,20 +2,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * MDRRMO Emergency Reporting API
- * Endpoint: POST /api/incidents/create.php
- *
- * Saves emergency reports to:
- * public.emergency_incidents
- *
- * Uses PostGIS for GPS geometry.
- */
-
-// ==========================================
-// 1. CORS CONFIGURATION
-// ==========================================
-
 header('Content-Type: application/json; charset=utf-8');
 
 $allowedOrigins = [
@@ -33,21 +19,11 @@ header('Access-Control-Allow-Methods: POST, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type, Authorization');
 header('Access-Control-Max-Age: 86400');
 
-// ==========================================
-// 2. JSON RESPONSE FUNCTION
-// ==========================================
-
-function respond(int $status, array $data): never
-{
-    http_response_code($status);
-
-    echo json_encode(
-        $data,
-        JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
-    );
-
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    http_response_code(204);
     exit;
 }
+
 
 // ==========================================
 // 3. HANDLE PREFLIGHT REQUEST
