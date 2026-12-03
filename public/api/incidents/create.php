@@ -409,7 +409,7 @@ try {
 
     respond(201, [
         'success' => true,
-        'message' => 'Emergency report submitted successfully.'
+        'message' => 'Emergency report submitted successfully!'
     ]);
 
 } catch (Throwable $e) {
