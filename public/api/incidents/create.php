@@ -409,13 +409,7 @@ try {
 
     respond(201, [
         'success' => true,
-        'message' => 'Emergency report submitted successfully.',
-        'incident_id' => $incident['incident_id'] ?? null,
-        'reference_number' => $incident['reference_number'] ?? null,
-        'photo_received' => $photoReceived,
-        'photo_stored' => $photoStored,
-        'photo_path' => $photoPath,
-        'data' => $incident
+        'message' => 'Emergency report submitted successfully.'
     ]);
 
 } catch (Throwable $e) {
