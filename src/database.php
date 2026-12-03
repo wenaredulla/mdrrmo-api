@@ -1,4 +1,3 @@
-
 <?php
 declare(strict_types=1);
 
@@ -22,6 +21,7 @@ header('Vary: Origin');
 header('Access-Control-Allow-Methods: GET, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type, Authorization, Accept');
 header('Access-Control-Max-Age: 86400');
+header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
 
 // ==========================================
 // 2. JSON RESPONSE FUNCTION
@@ -33,7 +33,9 @@ function jsonResponse(int $status, array $data): void
 
     echo json_encode(
         $data,
-        JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
+        JSON_UNESCAPED_SLASHES |
+        JSON_UNESCAPED_UNICODE |
+        JSON_INVALID_UTF8_SUBSTITUTE
     );
 
     exit;
@@ -65,7 +67,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
 
 try {
 
-    require_once __DIR__ . '/../../src/db_connection.php';
+    require_once __DIR__ . '/db_connection.php';
 
     if (!function_exists('getDatabaseConnection')) {
         throw new RuntimeException(
@@ -121,7 +123,7 @@ try {
 
     // Filter by emergency type
     $emergencyType = trim(
-        $_GET['emergency_type'] ?? ''
+        (string) ($_GET['emergency_type'] ?? '')
     );
 
     if ($emergencyType !== '') {
@@ -130,7 +132,9 @@ try {
     }
 
     // Filter by status
-    $status = trim($_GET['status'] ?? '');
+    $status = trim(
+        (string) ($_GET['status'] ?? '')
+    );
 
     if ($status !== '') {
         $where[] = 'status = :status';
@@ -159,15 +163,16 @@ try {
             gps_accuracy,
             status,
             reported_at,
-            updated_at
+            updated_at,
+            photo_path,
+            photo_mime_type,
+            (photo_data IS NOT NULL) AS photo_stored
         FROM public.emergency_incidents
         {$whereSQL}
         ORDER BY reported_at DESC
+        LIMIT {$limit}
+        OFFSET {$offset}
     ";
-
-    // LIMIT and OFFSET are validated integers.
-    $sql .= ' LIMIT ' . $limit;
-    $sql .= ' OFFSET ' . $offset;
 
     $stmt = $pdo->prepare($sql);
     $stmt->execute($params);
@@ -175,34 +180,41 @@ try {
     $incidents = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     // ==========================================
-    // 9. CONVERT NUMERIC FIELDS
+    // 9. CONVERT DATA TYPES
     // ==========================================
 
     foreach ($incidents as &$incident) {
 
-        $incident['incident_id'] = (int) $incident['incident_id'];
+        $incident['incident_id'] =
+            (int) $incident['incident_id'];
+
+        if ($incident['persons_affected'] !== null) {
+            $incident['persons_affected'] =
+                (int) $incident['persons_affected'];
+        }
 
         foreach ([
-            'persons_affected',
             'latitude',
             'longitude',
             'gps_accuracy'
         ] as $field) {
 
             if (
-                array_key_exists($field, $incident) &&
-                $incident[$field] !== null &&
+                isset($incident[$field]) &&
                 $incident[$field] !== '' &&
                 is_numeric($incident[$field])
             ) {
-
-                if ($field === 'persons_affected') {
-                    $incident[$field] = (int) $incident[$field];
-                } else {
-                    $incident[$field] = (float) $incident[$field];
-                }
+                $incident[$field] = (float) $incident[$field];
+            } else {
+                $incident[$field] = null;
             }
         }
+
+        // PostgreSQL may return boolean values as strings.
+        $incident['photo_stored'] = filter_var(
+            $incident['photo_stored'],
+            FILTER_VALIDATE_BOOLEAN
+        );
     }
 
     unset($incident);
