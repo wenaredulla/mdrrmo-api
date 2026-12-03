@@ -1,3 +1,4 @@
+
 <?php
 declare(strict_types=1);
 
@@ -5,8 +6,8 @@ declare(strict_types=1);
  * MDRRMO Emergency Reporting API
  * Endpoint: POST /api/incidents/create.php
  *
- * Saves emergency reports to:
- * public.emergency_incidents
+ * Stores emergency reports and uploaded photos
+ * directly in PostgreSQL using BYTEA.
  */
 
 // ==========================================
@@ -30,12 +31,6 @@ header('Access-Control-Allow-Methods: POST, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type, Authorization, Accept');
 header('Access-Control-Max-Age: 86400');
 
-// Handle browser preflight request
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(204);
-    exit;
-}
-
 // ==========================================
 // 2. JSON RESPONSE FUNCTION
 // ==========================================
@@ -53,7 +48,16 @@ function respond(int $status, array $data): void
 }
 
 // ==========================================
-// 3. CHECK REQUEST METHOD
+// 3. HANDLE OPTIONS REQUEST
+// ==========================================
+
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    http_response_code(204);
+    exit;
+}
+
+// ==========================================
+// 4. CHECK REQUEST METHOD
 // ==========================================
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
@@ -64,32 +68,36 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 // ==========================================
-// 4. LOAD DATABASE CONNECTION
+// 5. DATABASE CONNECTION
 // ==========================================
 
 try {
     require_once dirname(__DIR__, 3) . '/src/db_connection.php';
 
     if (!function_exists('getDatabaseConnection')) {
-        respond(500, [
-            'success' => false,
-            'message' => 'Database connection function is not available.'
-        ]);
+        throw new RuntimeException(
+            'Database connection function not found.'
+        );
     }
 
     $pdo = getDatabaseConnection();
 
     if (!$pdo instanceof PDO) {
-        respond(500, [
-            'success' => false,
-            'message' => 'Database connection failed.'
-        ]);
+        throw new RuntimeException(
+            'Invalid database connection.'
+        );
     }
 
-    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $pdo->setAttribute(
+        PDO::ATTR_ERRMODE,
+        PDO::ERRMODE_EXCEPTION
+    );
 
 } catch (Throwable $e) {
-    error_log('MDRRMO database connection error: ' . $e->getMessage());
+
+    error_log(
+        'MDRRMO database connection error: ' . $e->getMessage()
+    );
 
     respond(500, [
         'success' => false,
@@ -98,18 +106,22 @@ try {
 }
 
 // ==========================================
-// 5. GET AND VALIDATE FORM DATA
+// 6. GET FORM DATA
 // ==========================================
 
 $emergencyType = trim($_POST['emergency_type'] ?? '');
 $description = trim($_POST['description'] ?? '');
+
 $personsAffected = $_POST['persons_affected'] ?? null;
 
 $latitude = $_POST['latitude'] ?? null;
 $longitude = $_POST['longitude'] ?? null;
 $gpsAccuracy = $_POST['gps_accuracy'] ?? null;
 
-// Required fields
+// ==========================================
+// 7. VALIDATE REQUIRED FIELDS
+// ==========================================
+
 if ($emergencyType === '') {
     respond(422, [
         'success' => false,
@@ -162,7 +174,10 @@ if ($longitude < -180 || $longitude > 180) {
 
 $personsAffected = (int)$personsAffected;
 
+// Validate GPS accuracy
+
 if ($gpsAccuracy !== null && $gpsAccuracy !== '') {
+
     if (!is_numeric($gpsAccuracy) || (float)$gpsAccuracy < 0) {
         respond(422, [
             'success' => false,
@@ -171,58 +186,121 @@ if ($gpsAccuracy !== null && $gpsAccuracy !== '') {
     }
 
     $gpsAccuracy = (float)$gpsAccuracy;
+
 } else {
     $gpsAccuracy = null;
 }
 
 // ==========================================
-// 6. VALIDATE OPTIONAL PHOTO
+// 8. PREPARE OPTIONAL PHOTO
 // ==========================================
 
 $photoReceived = false;
+$photoStored = false;
 
-if (isset($_FILES['photo']) && $_FILES['photo']['error'] !== UPLOAD_ERR_NO_FILE) {
+$photoData = null;
+$photoPath = null;
+$photoMimeType = null;
 
-    if ($_FILES['photo']['error'] !== UPLOAD_ERR_OK) {
+if (
+    isset($_FILES['photo']) &&
+    $_FILES['photo']['error'] !== UPLOAD_ERR_NO_FILE
+) {
+
+    $photo = $_FILES['photo'];
+
+    if ($photo['error'] !== UPLOAD_ERR_OK) {
         respond(400, [
             'success' => false,
             'message' => 'Photo upload failed.'
         ]);
     }
 
-    $allowedMimeTypes = [
-        'image/jpeg',
-        'image/png',
-        'image/webp'
-    ];
+    // Maximum size: 5 MB
+    $maxFileSize = 5 * 1024 * 1024;
 
-    $maxFileSize = 5 * 1024 * 1024; // 5 MB
-
-    if ($_FILES['photo']['size'] > $maxFileSize) {
+    if (
+        !isset($photo['size']) ||
+        $photo['size'] <= 0 ||
+        $photo['size'] > $maxFileSize
+    ) {
         respond(422, [
             'success' => false,
-            'message' => 'Photo must not exceed 5 MB.'
+            'message' => 'Photo must be greater than 0 bytes and must not exceed 5 MB.'
         ]);
     }
 
-    $fileInfo = new finfo(FILEINFO_MIME_TYPE);
-    $mimeType = $fileInfo->file($_FILES['photo']['tmp_name']);
+    if (
+        !is_uploaded_file($photo['tmp_name']) ||
+        !is_readable($photo['tmp_name'])
+    ) {
+        respond(400, [
+            'success' => false,
+            'message' => 'Uploaded photo could not be read.'
+        ]);
+    }
 
-    if (!in_array($mimeType, $allowedMimeTypes, true)) {
+    // Detect actual MIME type
+    $fileInfo = new finfo(FILEINFO_MIME_TYPE);
+
+    $mimeType = $fileInfo->file($photo['tmp_name']);
+
+    $allowedMimeTypes = [
+        'image/jpeg' => 'jpg',
+        'image/png'  => 'png',
+        'image/webp' => 'webp'
+    ];
+
+    if (!isset($allowedMimeTypes[$mimeType])) {
         respond(422, [
             'success' => false,
             'message' => 'Only JPG, PNG, and WEBP photos are allowed.'
         ]);
     }
 
+    // Verify that the uploaded file is a valid image
+    $imageInfo = @getimagesize($photo['tmp_name']);
+
+    if (
+        $imageInfo === false ||
+        ($imageInfo['mime'] ?? '') !== $mimeType
+    ) {
+        respond(422, [
+            'success' => false,
+            'message' => 'The uploaded file is not a valid image.'
+        ]);
+    }
+
+    // Read actual image contents
+    $photoData = file_get_contents($photo['tmp_name']);
+
+    if ($photoData === false) {
+        respond(500, [
+            'success' => false,
+            'message' => 'Unable to read the uploaded photo.'
+        ]);
+    }
+
+    // Generate unique photo filename
+    $extension = $allowedMimeTypes[$mimeType];
+
+    $uniqueName = bin2hex(random_bytes(16));
+
+    $photoPath = 'incident_' . $uniqueName . '.' . $extension;
+
+    $photoMimeType = $mimeType;
+
     $photoReceived = true;
 }
 
 // ==========================================
-// 7. INSERT INCIDENT INTO DATABASE
+// 9. SAVE INCIDENT AND PHOTO TO POSTGRESQL
 // ==========================================
 
 try {
+
+    $pdo->beginTransaction();
+
     $sql = "
         INSERT INTO public.emergency_incidents (
             emergency_type,
@@ -234,7 +312,10 @@ try {
             persons_affected,
             status,
             reported_at,
-            updated_at
+            updated_at,
+            photo_path,
+            photo_data,
+            photo_mime_type
         )
         VALUES (
             :emergency_type,
@@ -242,43 +323,89 @@ try {
             :longitude,
             :gps_accuracy,
             ST_SetSRID(
-                ST_MakePoint(:longitude_geom, :latitude_geom),
+                ST_MakePoint(
+                    :longitude_geom,
+                    :latitude_geom
+                ),
                 4326
             ),
             :description,
             :persons_affected,
             :status,
             CURRENT_TIMESTAMP,
-            CURRENT_TIMESTAMP
+            CURRENT_TIMESTAMP,
+            :photo_path,
+            :photo_data,
+            :photo_mime_type
         )
-        RETURNING *
+        RETURNING
+            incident_id,
+            emergency_type,
+            description,
+            persons_affected,
+            latitude,
+            longitude,
+            gps_accuracy,
+            status,
+            reported_at,
+            updated_at,
+            photo_path,
+            photo_mime_type
     ";
 
     $stmt = $pdo->prepare($sql);
 
-    $stmt->execute([
-        ':emergency_type' => $emergencyType,
-        ':latitude' => $latitude,
-        ':longitude' => $longitude,
-        ':gps_accuracy' => $gpsAccuracy,
-        ':longitude_geom' => $longitude,
-        ':latitude_geom' => $latitude,
-        ':description' => $description,
-        ':persons_affected' => $personsAffected,
-        ':status' => 'Pending'
-    ]);
+    $stmt->bindValue(':emergency_type', $emergencyType);
+    $stmt->bindValue(':latitude', $latitude);
+    $stmt->bindValue(':longitude', $longitude);
+
+    $stmt->bindValue(
+        ':gps_accuracy',
+        $gpsAccuracy,
+        $gpsAccuracy === null ? PDO::PARAM_NULL : PDO::PARAM_STR
+    );
+
+    $stmt->bindValue(':longitude_geom', $longitude);
+    $stmt->bindValue(':latitude_geom', $latitude);
+
+    $stmt->bindValue(':description', $description);
+    $stmt->bindValue(':persons_affected', $personsAffected, PDO::PARAM_INT);
+    $stmt->bindValue(':status', 'Pending');
+
+    $stmt->bindValue(
+        ':photo_path',
+        $photoPath,
+        $photoPath === null ? PDO::PARAM_NULL : PDO::PARAM_STR
+    );
+
+    $stmt->bindValue(
+        ':photo_data',
+        $photoData,
+        $photoData === null ? PDO::PARAM_NULL : PDO::PARAM_LOB
+    );
+
+    $stmt->bindValue(
+        ':photo_mime_type',
+        $photoMimeType,
+        $photoMimeType === null ? PDO::PARAM_NULL : PDO::PARAM_STR
+    );
+
+    $stmt->execute();
 
     $incident = $stmt->fetch(PDO::FETCH_ASSOC);
 
     if (!$incident) {
-        respond(500, [
-            'success' => false,
-            'message' => 'The incident report could not be saved.'
-        ]);
+        throw new RuntimeException(
+            'Incident record was not returned after insertion.'
+        );
     }
 
+    $pdo->commit();
+
+    $photoStored = $photoReceived && $photoPath !== null;
+
     // ==========================================
-    // 8. SUCCESS RESPONSE
+    // 10. SUCCESS RESPONSE
     // ==========================================
 
     respond(201, [
@@ -287,13 +414,20 @@ try {
         'incident_id' => $incident['incident_id'] ?? null,
         'reference_number' => $incident['reference_number'] ?? null,
         'photo_received' => $photoReceived,
-        'photo_stored' => false,
+        'photo_stored' => $photoStored,
+        'photo_path' => $photoPath,
         'data' => $incident
     ]);
 
 } catch (Throwable $e) {
 
-    error_log('MDRRMO incident submission error: ' . $e->getMessage());
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
+
+    error_log(
+        'MDRRMO incident submission error: ' . $e->getMessage()
+    );
 
     respond(500, [
         'success' => false,
