@@ -369,7 +369,7 @@ try {
 
     $stmt->bindValue(':description', $description);
     $stmt->bindValue(':persons_affected', $personsAffected, PDO::PARAM_INT);
-    $stmt->bindValue(':status', 'Pending');
+    $stmt->bindValue(':status', 'Reported');
 
     $stmt->bindValue(
         ':photo_path',
