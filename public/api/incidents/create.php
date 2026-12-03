@@ -68,7 +68,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 // ==========================================
 
 try {
-    require_once __DIR__ . '/../../src/db_connection.php';
+    require_once dirname(__DIR__, 3) . '/src/db_connection.php';
 
     if (!function_exists('getDatabaseConnection')) {
         respond(500, [
